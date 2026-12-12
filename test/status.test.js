@@ -127,3 +127,78 @@ test("POST /views increments and GET /views reads aggregate counter", async () =
   assert.equal(getRes.status, 200);
   assert.equal((await getRes.json()).views, 1);
 });
+
+test("POST /ask returns 503 when GEMINI_API_KEY is missing", async () => {
+  const env = createMockEnv();
+  const res = await worker.fetch(
+    new Request("https://api.example.com/ask", {
+      method: "POST",
+      headers: { Origin: "https://saigyouji.me", "Content-Type": "application/json" },
+      body: JSON.stringify({ question: "What is ArcSF?" })
+    }),
+    env
+  );
+  assert.equal(res.status, 503);
+});
+
+test("POST /ask rejects disallowed origin and oversized question", async () => {
+  const env = { ...createMockEnv(), GEMINI_API_KEY: "test-gemini-key" };
+
+  const badOrigin = await worker.fetch(
+    new Request("https://api.example.com/ask", {
+      method: "POST",
+      headers: { Origin: "https://evil.example", "Content-Type": "application/json" },
+      body: JSON.stringify({ question: "Hello" })
+    }),
+    env
+  );
+  assert.equal(badOrigin.status, 403);
+
+  const tooLong = await worker.fetch(
+    new Request("https://api.example.com/ask", {
+      method: "POST",
+      headers: { Origin: "https://saigyouji.me", "Content-Type": "application/json" },
+      body: JSON.stringify({ question: "a".repeat(201) })
+    }),
+    env
+  );
+  assert.equal(tooLong.status, 400);
+});
+
+test("POST /ask calls Gemini, returns answer, and enforces daily KV cap", async () => {
+  const env = { ...createMockEnv(), GEMINI_API_KEY: "test-gemini-key", ASK_DAILY_LIMIT: "1" };
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () =>
+    new Response(
+      JSON.stringify({
+        candidates: [{ content: { parts: [{ text: "ArcSF is a local-first Arcaea tracker." }] } }]
+      }),
+      { status: 200, headers: { "Content-Type": "application/json" } }
+    );
+
+  try {
+    const first = await worker.fetch(
+      new Request("https://api.example.com/ask", {
+        method: "POST",
+        headers: { Origin: "https://saigyouji.me", "Content-Type": "application/json" },
+        body: JSON.stringify({ question: "What is ArcSF?" })
+      }),
+      env
+    );
+    assert.equal(first.status, 200);
+    const data = await first.json();
+    assert.match(data.answer, /ArcSF/);
+
+    const second = await worker.fetch(
+      new Request("https://api.example.com/ask", {
+        method: "POST",
+        headers: { Origin: "https://saigyouji.me", "Content-Type": "application/json" },
+        body: JSON.stringify({ question: "Second question" })
+      }),
+      env
+    );
+    assert.equal(second.status, 429);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});

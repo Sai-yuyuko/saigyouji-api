@@ -3,11 +3,14 @@
 //
 // Required bindings in Cloudflare Dashboard (Settings -> Variables & Bindings):
 //   1. KV Namespace binding:  STATUS_KV
-//   2. Encrypted Secret:      STATUS_TOKEN    (private Bearer token for POST)
+//   2. Encrypted Secret:      STATUS_TOKEN    (private Bearer token for POST /status)
 //   3. Encrypted Secret:      STEAM_API_KEY   (optional, for Steam in-game status)
+//   4. Encrypted Secret:      GEMINI_API_KEY  (optional, Free-tier key for POST /ask)
 //
 // Zero secrets are stored in this file — safe to commit to a public GitHub repo.
 // ============================================================================
+
+import { SITE_SYSTEM_INSTRUCTION } from "./site-knowledge.js";
 
 const STEAM_ID = "76561199182283731";
 const LISTENBRAINZ_USER = "yuyuko258";
@@ -16,6 +19,9 @@ const RELEASE_REPOS = [
   "vrchat-whisper-osc",
   "VRChatCaptureTranslator"
 ];
+const DEFAULT_GEMINI_MODEL = "gemini-2.5-flash-lite";
+const MAX_QUESTION_CHARS = 200;
+const DEFAULT_ASK_DAILY_LIMIT = 50;
 
 const ALLOWED_PRESETS = new Set([
   "coffee",
@@ -39,12 +45,17 @@ const DEFAULT_TTL_MINUTES = 90;
 const MIN_TTL_MINUTES = 5;
 const MAX_TTL_MINUTES = 720; // 12 hours
 
+function isAllowedOrigin(origin) {
+  return (
+    ALLOWED_ORIGINS.has(origin) ||
+    origin.startsWith("http://localhost:") ||
+    origin.startsWith("http://127.0.0.1:")
+  );
+}
+
 function corsHeaders(request) {
   const origin = request.headers.get("Origin") || "";
-  const allowOrigin =
-    ALLOWED_ORIGINS.has(origin) || origin.startsWith("http://localhost:") || origin.startsWith("http://127.0.0.1:")
-      ? origin
-      : "https://saigyouji.me";
+  const allowOrigin = isAllowedOrigin(origin) ? origin : "https://saigyouji.me";
 
   return {
     "Access-Control-Allow-Origin": allowOrigin,
@@ -145,6 +156,124 @@ export default {
 
     if (request.method === "OPTIONS") {
       return new Response(null, { status: 204, headers: cors });
+    }
+
+    // POST /ask — Grounded Gemini Free-tier site assistant with strict guardrails
+    if (url.pathname === "/ask") {
+      if (request.method !== "POST") {
+        return jsonResponse({ error: "Method not allowed" }, 405, cors);
+      }
+
+      if (env.ASK_ENABLED === "false" || !env.GEMINI_API_KEY) {
+        return jsonResponse(
+          { error: "Assistant is currently offline (GEMINI_API_KEY not configured)." },
+          503,
+          { ...cors, "Cache-Control": "no-store" }
+        );
+      }
+
+      const origin = request.headers.get("Origin") || "";
+      if (!isAllowedOrigin(origin)) {
+        return jsonResponse({ error: "Forbidden origin" }, 403, cors);
+      }
+
+      let body;
+      try {
+        body = await request.json();
+      } catch {
+        return jsonResponse({ error: "Invalid JSON body" }, 400, cors);
+      }
+
+      const question = typeof body?.question === "string" ? body.question.trim() : "";
+      if (!question || question.length > MAX_QUESTION_CHARS) {
+        return jsonResponse(
+          { error: `Question must be 1–${MAX_QUESTION_CHARS} characters.` },
+          400,
+          cors
+        );
+      }
+
+      const dailyLimit = Number(env.ASK_DAILY_LIMIT) || DEFAULT_ASK_DAILY_LIMIT;
+      const dayKey = `ask_daily_${new Date().toISOString().slice(0, 10)}`;
+      const usedToday = Number(await env.STATUS_KV.get(dayKey)) || 0;
+      if (usedToday >= dailyLimit) {
+        return jsonResponse(
+          { error: "Daily assistant limit reached. Please try again tomorrow." },
+          429,
+          { ...cors, "Cache-Control": "no-store" }
+        );
+      }
+
+      const model = env.GEMINI_MODEL || DEFAULT_GEMINI_MODEL;
+      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+
+      try {
+        const res = await fetch(endpoint, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "x-goog-api-key": env.GEMINI_API_KEY
+          },
+          body: JSON.stringify({
+            systemInstruction: {
+              parts: [{ text: SITE_SYSTEM_INSTRUCTION }]
+            },
+            contents: [
+              {
+                role: "user",
+                parts: [{ text: question }]
+              }
+            ],
+            generationConfig: {
+              temperature: 0.3,
+              maxOutputTokens: 320
+            }
+          })
+        });
+
+        if (res.status === 429) {
+          return jsonResponse(
+            { error: "Assistant is rate-limited right now. Please try again shortly." },
+            429,
+            { ...cors, "Cache-Control": "no-store" }
+          );
+        }
+
+        if (!res.ok) {
+          return jsonResponse(
+            { error: "Assistant upstream error. Please try again later." },
+            502,
+            { ...cors, "Cache-Control": "no-store" }
+          );
+        }
+
+        const payload = await res.json();
+        const parts = payload?.candidates?.[0]?.content?.parts;
+        const answer = Array.isArray(parts)
+          ? parts.map((p) => (typeof p?.text === "string" ? p.text : "")).join("").trim()
+          : "";
+
+        if (!answer) {
+          return jsonResponse(
+            { error: "Assistant returned an empty response." },
+            502,
+            { ...cors, "Cache-Control": "no-store" }
+          );
+        }
+
+        await env.STATUS_KV.put(dayKey, String(usedToday + 1), { expirationTtl: 90000 });
+        return jsonResponse(
+          { answer, model },
+          200,
+          { ...cors, "Cache-Control": "no-store" }
+        );
+      } catch {
+        return jsonResponse(
+          { error: "Assistant request failed. Please try again later." },
+          502,
+          { ...cors, "Cache-Control": "no-store" }
+        );
+      }
     }
 
     // GET/POST /views — Cookie-free, IP-free aggregate page view counter

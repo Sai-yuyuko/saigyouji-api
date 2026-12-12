@@ -15,6 +15,7 @@ Serverless backend API built on **Cloudflare Workers + KV** powering live status
 | `POST` | `/status` | `Bearer <STATUS_TOKEN>` | None | Updates or clears the manual KV preset (`coffee`, `cooking`, `vrchat`, `rhythm`, `coding`, `clear`). |
 | `GET` | `/releases` | Public | `max-age=1800` | Returns cached latest GitHub Release tags for showcased projects. |
 | `GET` / `POST` | `/views` | Public | `max-age=60` / `no-store` | Privacy-first aggregate visit counter (zero cookies, zero IPs stored). |
+| `POST` | `/ask` | Origin-restricted | `no-store` | Grounded Gemini Free-tier site assistant (200-char limit, daily KV cap, kill switch). |
 | `GET` | `/version` | Public | `no-store` | Returns the currently deployed Git commit SHA and deploy timestamp. |
 
 ### Response Examples
