@@ -1,6 +1,8 @@
 # saigyouji-api
 
-Serverless backend API built on **Cloudflare Workers + KV** powering live status aggregation and future endpoints for [saigyouji.me](https://saigyouji.me).
+[![Test & Deploy](https://github.com/Sai-yuyuko/saigyouji-api/actions/workflows/deploy.yml/badge.svg)](https://github.com/Sai-yuyuko/saigyouji-api/actions/workflows/deploy.yml)
+
+Serverless backend API built on **Cloudflare Workers + KV** powering live status aggregation, GitHub Release sync, and future endpoints for [saigyouji.me](https://saigyouji.me).
 
 ## Architecture
 
@@ -10,7 +12,8 @@ flowchart LR
   Worker -->|"Read / Write (TTL)"| KV["Workers KV"]
   Worker -->|"60s Edge Cache"| Steam["Steam Web API"]
   Worker -->|"45s Edge Cache"| LB["ListenBrainz API"]
-  Site["saigyouji.me"] -->|"GET /status (60s Cache)"| Worker
+  Worker -->|"1h Edge Cache"| GH["GitHub Releases API"]
+  Site["saigyouji.me"] -->|"GET /status & /releases"| Worker
 ```
 
 ### Status Resolution Priority (`GET /status`)
@@ -27,24 +30,32 @@ flowchart LR
 | `GET` | `/status` | Public | Returns current resolved status (`Cache-Control: public, max-age=60`). |
 | `POST` | `/status` | `Bearer <STATUS_TOKEN>` | Updates or clears the manual KV preset (`{ "preset": "coffee", "ttlMinutes": 90 }`). |
 | `GET` | `/releases` | Public | Returns cached latest GitHub Release tags for showcased repos (`Cache-Control: public, max-age=1800`). |
+| `GET` | `/version` | Public | Returns the currently deployed Git commit SHA & timestamp (`Cache-Control: no-store`). |
 
-## Required Cloudflare Bindings & Secrets
+## CI/CD Pipeline
 
-Configure these in the Cloudflare Dashboard (**never commit secrets to Git**):
+```mermaid
+flowchart LR
+  Push["Push / PR"] --> Test["Unit Tests (node --test)"]
+  Test -->|"main push only"| Deploy["Wrangler Deploy (serialized)"]
+  Deploy --> Smoke["Smoke Test (/status & /version)"]
+```
+
+- **Least Privilege**: Workflow uses `permissions: contents: read`; runtime secrets (`STATUS_TOKEN`, `STEAM_API_KEY`) stay exclusively in Cloudflare Workers Secrets.
+- **Rollback**: Re-deploy any previous commit via GitHub Actions or `wrangler rollback`.
+- **Maintenance**: Dependabot checks GitHub Actions dependencies weekly.
+
+### Required Cloudflare Bindings & Secrets
 
 - **KV Namespace**: `STATUS_KV`
-- **Secret**: `STATUS_TOKEN` — Private Bearer token for `POST /status`
-- **Secret (optional)**: `STEAM_API_KEY` — Steam Web API key for in-game detection
+- **Secret**: `STATUS_TOKEN` (private Bearer token for `POST /status`)
+- **Secret (optional)**: `STEAM_API_KEY` (Steam Web API key for in-game detection)
 
-## CI/CD Auto-Deployment
+### Required GitHub Repository Secrets
 
-Every push to `main` runs unit tests (`npm test`) and automatically deploys the Worker via GitHub Actions (`cloudflare/wrangler-action@v3`).
-
-Required GitHub Repository Secrets:
-
-- `CLOUDFLARE_API_TOKEN` — Scoped API token (`Edit Cloudflare Workers` template)
-- `CLOUDFLARE_ACCOUNT_ID` — Cloudflare Account ID
-- `CLOUDFLARE_KV_ID` — `STATUS_KV` Namespace ID (injected into `wrangler.toml` at deploy time)
+- `CLOUDFLARE_API_TOKEN` (`Edit Cloudflare Workers` scoped token)
+- `CLOUDFLARE_ACCOUNT_ID`
+- `CLOUDFLARE_KV_ID` (`STATUS_KV` namespace ID injected at deploy time)
 
 ## Local Testing
 

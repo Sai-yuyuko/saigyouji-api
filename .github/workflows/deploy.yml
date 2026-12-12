@@ -6,6 +6,9 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -25,18 +28,25 @@ jobs:
     needs: test
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    concurrency:
+      group: deploy-saigyouji-api
+      cancel-in-progress: false
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Bind Workers KV namespace
+      - name: Bind Workers KV namespace & release metadata
         env:
           KV_ID: ${{ secrets.CLOUDFLARE_KV_ID }}
+          COMMIT_SHA: ${{ github.sha }}
         run: |
           if [ -z "$KV_ID" ]; then
             echo "Missing CLOUDFLARE_KV_ID secret" >&2
             exit 1
           fi
+          SHORT_SHA="${COMMIT_SHA:0:7}"
+          DEPLOY_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          printf '\n[vars]\nDEPLOY_COMMIT = "%s"\nDEPLOY_TIME = "%s"\n' "$SHORT_SHA" "$DEPLOY_TIME" >> wrangler.toml
           printf '\n[[kv_namespaces]]\nbinding = "STATUS_KV"\nid = "%s"\n' "$KV_ID" >> wrangler.toml
 
       - name: Deploy to Cloudflare Workers
@@ -44,3 +54,15 @@ jobs:
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+
+      - name: Post-deploy smoke test
+        env:
+          EXPECTED_SHA: ${{ github.sha }}
+        run: |
+          SHORT_SHA="${EXPECTED_SHA:0:7}"
+          sleep 3
+          STATUS_JSON="$(curl -fsS https://saigyouji-status.saigyouji.workers.dev/status)"
+          echo "$STATUS_JSON" | node -e 'const d = JSON.parse(require("fs").readFileSync(0,"utf8")); if (typeof d.active !== "boolean") process.exit(1);'
+          VER_JSON="$(curl -fsS https://saigyouji-status.saigyouji.workers.dev/version)"
+          echo "$VER_JSON" | EXPECTED="$SHORT_SHA" node -e 'const d = JSON.parse(require("fs").readFileSync(0,"utf8")); if (d.commit !== process.env.EXPECTED) process.exit(1);'
+          echo "Smoke test passed for commit $SHORT_SHA"

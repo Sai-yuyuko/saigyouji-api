@@ -106,3 +106,13 @@ test("POST /releases is rejected with 405", async () => {
   const res = await worker.fetch(req, env);
   assert.equal(res.status, 405);
 });
+
+test("GET /version returns service and commit metadata", async () => {
+  const env = createMockEnv({ DEPLOY_COMMIT: "abc1234", DEPLOY_TIME: "2026-12-13T00:00:00Z" });
+  const req = new Request("https://api.example.com/version", { method: "GET" });
+  const res = await worker.fetch(req, env);
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.service, "saigyouji-api");
+  assert.equal(body.commit, "abc1234");
+});

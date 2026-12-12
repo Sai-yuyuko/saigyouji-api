@@ -146,6 +146,22 @@ export default {
       return new Response(null, { status: 204, headers: cors });
     }
 
+    // GET /version — Deployed commit SHA for quick live verification & rollback audits
+    if (url.pathname === "/version") {
+      if (request.method !== "GET") {
+        return jsonResponse({ error: "Method not allowed" }, 405, cors);
+      }
+      return jsonResponse(
+        {
+          service: "saigyouji-api",
+          commit: env.DEPLOY_COMMIT || "local",
+          deployedAt: env.DEPLOY_TIME || null
+        },
+        200,
+        { ...cors, "Cache-Control": "no-store" }
+      );
+    }
+
     // GET /releases — Cached latest GitHub Release tags for Works page
     if (url.pathname === "/releases") {
       if (request.method !== "GET") {
