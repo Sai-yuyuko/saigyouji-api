@@ -1,6 +1,9 @@
 # saigyouji-api
 
 [![Test & Deploy](https://github.com/Sai-yuyuko/saigyouji-api/actions/workflows/deploy.yml/badge.svg)](https://github.com/Sai-yuyuko/saigyouji-api/actions/workflows/deploy.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-f5a9c7.svg)](./LICENSE)
+[![Runtime: Cloudflare Workers](https://img.shields.io/badge/Runtime-Cloudflare%20Workers-f38020.svg)](https://workers.cloudflare.com/)
+[![Live Site](https://img.shields.io/badge/Site-saigyouji.me-8dbdf7.svg)](https://saigyouji.me)
 
 Serverless backend API built on **Cloudflare Workers + KV** powering live status aggregation, GitHub Release sync, and future endpoints for [saigyouji.me](https://saigyouji.me).
 
