@@ -11,6 +11,11 @@
 
 const STEAM_ID = "76561199182283731";
 const LISTENBRAINZ_USER = "yuyuko258";
+const GITHUB_OWNER = "Sai-yuyuko";
+const RELEASE_REPOS = [
+  "vrchat-whisper-osc",
+  "VRChatCaptureTranslator"
+];
 
 const ALLOWED_PRESETS = new Set([
   "coffee",
@@ -103,6 +108,35 @@ async function fetchListenBrainzNowPlaying() {
   }
 }
 
+async function fetchLatestReleases() {
+  const entries = await Promise.all(
+    RELEASE_REPOS.map(async (repo) => {
+      const endpoint = `https://api.github.com/repos/${GITHUB_OWNER}/${repo}/releases/latest`;
+      try {
+        const res = await fetch(endpoint, {
+          headers: {
+            "User-Agent": "saigyouji-api/1.0",
+            "Accept": "application/vnd.github+json"
+          },
+          cf: { cacheTtl: 3600, cacheEverything: true }
+        });
+        if (!res.ok) return [repo, null];
+        const data = await res.json();
+        if (!data?.tag_name) return [repo, null];
+        return [repo, { tag: String(data.tag_name), url: String(data.html_url || "") }];
+      } catch {
+        return [repo, null];
+      }
+    })
+  );
+
+  const releases = {};
+  for (const [repo, info] of entries) {
+    if (info) releases[repo] = info;
+  }
+  return releases;
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -110,6 +144,19 @@ export default {
 
     if (request.method === "OPTIONS") {
       return new Response(null, { status: 204, headers: cors });
+    }
+
+    // GET /releases — Cached latest GitHub Release tags for Works page
+    if (url.pathname === "/releases") {
+      if (request.method !== "GET") {
+        return jsonResponse({ error: "Method not allowed" }, 405, cors);
+      }
+      const releases = await fetchLatestReleases();
+      return jsonResponse(
+        { releases },
+        200,
+        { ...cors, "Cache-Control": "public, max-age=1800" }
+      );
     }
 
     if (url.pathname !== "/status" && url.pathname !== "/") {

@@ -99,3 +99,10 @@ test("Unknown route returns 404", async () => {
   const res = await worker.fetch(req, env);
   assert.equal(res.status, 404);
 });
+
+test("POST /releases is rejected with 405", async () => {
+  const env = createMockEnv();
+  const req = new Request("https://api.example.com/releases", { method: "POST" });
+  const res = await worker.fetch(req, env);
+  assert.equal(res.status, 405);
+});

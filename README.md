@@ -26,6 +26,7 @@ flowchart LR
 | :--- | :--- | :--- | :--- |
 | `GET` | `/status` | Public | Returns current resolved status (`Cache-Control: public, max-age=60`). |
 | `POST` | `/status` | `Bearer <STATUS_TOKEN>` | Updates or clears the manual KV preset (`{ "preset": "coffee", "ttlMinutes": 90 }`). |
+| `GET` | `/releases` | Public | Returns cached latest GitHub Release tags for showcased repos (`Cache-Control: public, max-age=1800`). |
 
 ## Required Cloudflare Bindings & Secrets
 
