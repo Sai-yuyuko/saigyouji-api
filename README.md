@@ -36,6 +36,16 @@ Configure these in the Cloudflare Dashboard (**never commit secrets to Git**):
 - **Secret**: `STATUS_TOKEN` — Private Bearer token for `POST /status`
 - **Secret (optional)**: `STEAM_API_KEY` — Steam Web API key for in-game detection
 
+## CI/CD Auto-Deployment
+
+Every push to `main` runs unit tests (`npm test`) and automatically deploys the Worker via GitHub Actions (`cloudflare/wrangler-action@v3`).
+
+Required GitHub Repository Secrets:
+
+- `CLOUDFLARE_API_TOKEN` — Scoped API token (`Edit Cloudflare Workers` template)
+- `CLOUDFLARE_ACCOUNT_ID` — Cloudflare Account ID
+- `CLOUDFLARE_KV_ID` — `STATUS_KV` Namespace ID (injected into `wrangler.toml` at deploy time)
+
 ## Local Testing
 
 Requires Node.js 20+:
