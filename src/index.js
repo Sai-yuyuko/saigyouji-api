@@ -23,6 +23,8 @@ const DEFAULT_GEMINI_MODEL = "gemini-flash-lite-latest";
 const DEFAULT_VERIFY_URL = "https://awmc-verify-deploy.onrender.com";
 const MAX_QUESTION_CHARS = 200;
 const DEFAULT_ASK_DAILY_LIMIT = 50;
+const ASK_SESSION_LIMIT = 5;
+const ASK_SESSION_TTL_SEC = 600; // 10 minutes
 
 const ALLOWED_PRESETS = new Set([
   "coffee",
@@ -194,47 +196,83 @@ export default {
         );
       }
 
-      // One-time server-side AWMC-Verify pass_token validation
+      // Server-side session & one-time AWMC-Verify pass_token validation
+      let activeSessionToken = null;
+      let nextRemaining = null;
+      let nextExpiresAt = null;
+      let sessionKvKey = null;
+
       if (env.AWMC_VERIFY_ENABLED !== "false") {
-        const passToken = typeof body?.passToken === "string"
-          ? body.passToken.trim()
-          : (typeof body?.pass_token === "string" ? body.pass_token.trim() : "");
-        if (!passToken) {
-          return jsonResponse(
-            { error: "Please complete the visual verification challenge first." },
-            403,
-            { ...cors, "Cache-Control": "no-store" }
-          );
+        const incomingSession = typeof body?.sessionToken === "string" ? body.sessionToken.trim() : "";
+        let sessionValid = false;
+
+        if (incomingSession) {
+          const candidateKey = `ask_sess_${incomingSession}`;
+          const rawSess = await env.STATUS_KV.get(candidateKey);
+          if (rawSess) {
+            try {
+              const parsed = JSON.parse(rawSess);
+              const now = Date.now();
+              if (parsed && typeof parsed.remaining === "number" && parsed.remaining > 0 && parsed.expiresAt > now) {
+                sessionValid = true;
+                activeSessionToken = incomingSession;
+                nextRemaining = parsed.remaining - 1;
+                nextExpiresAt = parsed.expiresAt;
+                sessionKvKey = candidateKey;
+              }
+            } catch {
+              // Ignore malformed session entry
+            }
+          }
         }
 
-        const verifyBase = (env.AWMC_VERIFY_URL || DEFAULT_VERIFY_URL).replace(/\/+$/, "");
-        try {
-          const vRes = await fetch(`${verifyBase}/api/captcha/validate-pass`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ pass_token: passToken })
-          });
-          if (!vRes.ok) {
+        if (!sessionValid) {
+          const passToken = typeof body?.passToken === "string"
+            ? body.passToken.trim()
+            : (typeof body?.pass_token === "string" ? body.pass_token.trim() : "");
+          if (!passToken) {
             return jsonResponse(
-              { error: "Verification service is waking up. Please try again shortly." },
-              503,
-              { ...cors, "Cache-Control": "no-store" }
-            );
-          }
-          const vData = await vRes.json();
-          if (!vData?.valid) {
-            return jsonResponse(
-              { error: "Verification expired or invalid. Please solve a new challenge." },
+              { error: "Please complete the visual verification challenge first.", requireVerify: true },
               403,
               { ...cors, "Cache-Control": "no-store" }
             );
           }
-        } catch {
-          return jsonResponse(
-            { error: "Verification service unreachable. Please try again shortly." },
-            503,
-            { ...cors, "Cache-Control": "no-store" }
-          );
+
+          const verifyBase = (env.AWMC_VERIFY_URL || DEFAULT_VERIFY_URL).replace(/\/+$/, "");
+          try {
+            const vRes = await fetch(`${verifyBase}/api/captcha/validate-pass`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ pass_token: passToken })
+            });
+            if (!vRes.ok) {
+              return jsonResponse(
+                { error: "Verification service is waking up. Please try again shortly." },
+                503,
+                { ...cors, "Cache-Control": "no-store" }
+              );
+            }
+            const vData = await vRes.json();
+            if (!vData?.valid) {
+              return jsonResponse(
+                { error: "Verification expired or invalid. Please solve a new challenge.", requireVerify: true },
+                403,
+                { ...cors, "Cache-Control": "no-store" }
+              );
+            }
+          } catch {
+            return jsonResponse(
+              { error: "Verification service unreachable. Please try again shortly." },
+              503,
+              { ...cors, "Cache-Control": "no-store" }
+            );
+          }
+
+          // Mint a 10-minute session token good for ASK_SESSION_LIMIT total questions (1 used now)
+          activeSessionToken = crypto.randomUUID();
+          nextRemaining = ASK_SESSION_LIMIT - 1;
+          nextExpiresAt = Date.now() + ASK_SESSION_TTL_SEC * 1000;
+          sessionKvKey = `ask_sess_${activeSessionToken}`;
         }
       }
 
@@ -307,8 +345,28 @@ export default {
         }
 
         await env.STATUS_KV.put(dayKey, String(usedToday + 1), { expirationTtl: 90000 });
+
+        if (sessionKvKey) {
+          if (nextRemaining > 0) {
+            const ttlLeft = Math.max(60, Math.ceil((nextExpiresAt - Date.now()) / 1000));
+            await env.STATUS_KV.put(
+              sessionKvKey,
+              JSON.stringify({ remaining: nextRemaining, expiresAt: nextExpiresAt }),
+              { expirationTtl: ttlLeft }
+            );
+          } else {
+            await env.STATUS_KV.delete(sessionKvKey);
+          }
+        }
+
         return jsonResponse(
-          { answer, model },
+          {
+            answer,
+            model,
+            sessionToken: nextRemaining > 0 ? activeSessionToken : null,
+            remaining: nextRemaining,
+            expiresAt: nextRemaining > 0 ? nextExpiresAt : null
+          },
           200,
           { ...cors, "Cache-Control": "no-store" }
         );

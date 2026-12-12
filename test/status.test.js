@@ -165,8 +165,8 @@ test("POST /ask rejects disallowed origin and oversized question", async () => {
   assert.equal(tooLong.status, 400);
 });
 
-test("POST /ask requires valid AWMC-Verify passToken, calls Gemini, and enforces daily KV cap", async () => {
-  const env = { ...createMockEnv(), GEMINI_API_KEY: "test-gemini-key", ASK_DAILY_LIMIT: "1" };
+test("POST /ask validates passToken, mints 5-question sessionToken, and enforces daily KV cap", async () => {
+  const env = { ...createMockEnv(), GEMINI_API_KEY: "test-gemini-key", ASK_DAILY_LIMIT: "2" };
 
   // Missing passToken -> 403
   const missingToken = await worker.fetch(
@@ -179,10 +179,12 @@ test("POST /ask requires valid AWMC-Verify passToken, calls Gemini, and enforces
   );
   assert.equal(missingToken.status, 403);
 
+  let verifyCalls = 0;
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async (url) => {
     const u = String(url);
     if (u.includes("/api/captcha/validate-pass")) {
+      verifyCalls += 1;
       return new Response(JSON.stringify({ valid: true }), {
         status: 200,
         headers: { "Content-Type": "application/json" }
@@ -197,6 +199,7 @@ test("POST /ask requires valid AWMC-Verify passToken, calls Gemini, and enforces
   };
 
   try {
+    // 1st question uses passToken -> mints sessionToken with remaining = 4
     const first = await worker.fetch(
       new Request("https://api.example.com/ask", {
         method: "POST",
@@ -206,18 +209,36 @@ test("POST /ask requires valid AWMC-Verify passToken, calls Gemini, and enforces
       env
     );
     assert.equal(first.status, 200);
-    const data = await first.json();
-    assert.match(data.answer, /ArcSF/);
+    const firstData = await first.json();
+    assert.match(firstData.answer, /ArcSF/);
+    assert.ok(typeof firstData.sessionToken === "string" && firstData.sessionToken.length > 10);
+    assert.equal(firstData.remaining, 4);
+    assert.equal(verifyCalls, 1);
 
+    // 2nd question reuses sessionToken -> skips captcha, remaining becomes 3
     const second = await worker.fetch(
       new Request("https://api.example.com/ask", {
         method: "POST",
         headers: { Origin: "https://saigyouji.me", "Content-Type": "application/json" },
-        body: JSON.stringify({ question: "Second question", passToken: "valid-second-token" })
+        body: JSON.stringify({ question: "Follow-up question", sessionToken: firstData.sessionToken })
       }),
       env
     );
-    assert.equal(second.status, 429);
+    assert.equal(second.status, 200);
+    const secondData = await second.json();
+    assert.equal(secondData.remaining, 3);
+    assert.equal(verifyCalls, 1);
+
+    // 3rd question hits daily cap -> 429
+    const third = await worker.fetch(
+      new Request("https://api.example.com/ask", {
+        method: "POST",
+        headers: { Origin: "https://saigyouji.me", "Content-Type": "application/json" },
+        body: JSON.stringify({ question: "Third question", sessionToken: firstData.sessionToken })
+      }),
+      env
+    );
+    assert.equal(third.status, 429);
   } finally {
     globalThis.fetch = originalFetch;
   }
