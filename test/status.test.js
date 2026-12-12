@@ -116,3 +116,14 @@ test("GET /version returns service and commit metadata", async () => {
   assert.equal(body.service, "saigyouji-api");
   assert.equal(body.commit, "abc1234");
 });
+
+test("POST /views increments and GET /views reads aggregate counter", async () => {
+  const env = createMockEnv();
+  const postRes = await worker.fetch(new Request("https://api.example.com/views", { method: "POST" }), env);
+  assert.equal(postRes.status, 200);
+  assert.equal((await postRes.json()).views, 1);
+
+  const getRes = await worker.fetch(new Request("https://api.example.com/views", { method: "GET" }), env);
+  assert.equal(getRes.status, 200);
+  assert.equal((await getRes.json()).views, 1);
+});

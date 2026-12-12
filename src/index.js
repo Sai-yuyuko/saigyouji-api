@@ -34,6 +34,7 @@ const ALLOWED_ORIGINS = new Set([
 ]);
 
 const KV_KEY = "current_status";
+const VIEWS_KEY = "site_views_total";
 const DEFAULT_TTL_MINUTES = 90;
 const MIN_TTL_MINUTES = 5;
 const MAX_TTL_MINUTES = 720; // 12 hours
@@ -144,6 +145,21 @@ export default {
 
     if (request.method === "OPTIONS") {
       return new Response(null, { status: 204, headers: cors });
+    }
+
+    // GET/POST /views — Cookie-free, IP-free aggregate page view counter
+    if (url.pathname === "/views") {
+      if (request.method === "GET") {
+        const current = Number(await env.STATUS_KV.get(VIEWS_KEY)) || 0;
+        return jsonResponse({ views: current }, 200, { ...cors, "Cache-Control": "public, max-age=60" });
+      }
+      if (request.method === "POST") {
+        const current = Number(await env.STATUS_KV.get(VIEWS_KEY)) || 0;
+        const next = current + 1;
+        await env.STATUS_KV.put(VIEWS_KEY, String(next));
+        return jsonResponse({ views: next }, 200, { ...cors, "Cache-Control": "no-store" });
+      }
+      return jsonResponse({ error: "Method not allowed" }, 405, cors);
     }
 
     // GET /version — Deployed commit SHA for quick live verification & rollback audits
