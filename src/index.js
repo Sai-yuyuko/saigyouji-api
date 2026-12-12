@@ -19,7 +19,7 @@ const RELEASE_REPOS = [
   "vrchat-whisper-osc",
   "VRChatCaptureTranslator"
 ];
-const DEFAULT_GEMINI_MODEL = "gemini-2.5-flash-lite";
+const DEFAULT_GEMINI_MODEL = "gemini-flash-lite-latest";
 const MAX_QUESTION_CHARS = 200;
 const DEFAULT_ASK_DAILY_LIMIT = 50;
 
