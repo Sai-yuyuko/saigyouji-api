@@ -20,6 +20,7 @@ const RELEASE_REPOS = [
   "VRChatCaptureTranslator"
 ];
 const DEFAULT_GEMINI_MODEL = "gemini-flash-lite-latest";
+const DEFAULT_VERIFY_URL = "https://awmc-verify-deploy.onrender.com";
 const MAX_QUESTION_CHARS = 200;
 const DEFAULT_ASK_DAILY_LIMIT = 50;
 
@@ -191,6 +192,50 @@ export default {
           400,
           cors
         );
+      }
+
+      // One-time server-side AWMC-Verify pass_token validation
+      if (env.AWMC_VERIFY_ENABLED !== "false") {
+        const passToken = typeof body?.passToken === "string"
+          ? body.passToken.trim()
+          : (typeof body?.pass_token === "string" ? body.pass_token.trim() : "");
+        if (!passToken) {
+          return jsonResponse(
+            { error: "Please complete the visual verification challenge first." },
+            403,
+            { ...cors, "Cache-Control": "no-store" }
+          );
+        }
+
+        const verifyBase = (env.AWMC_VERIFY_URL || DEFAULT_VERIFY_URL).replace(/\/+$/, "");
+        try {
+          const vRes = await fetch(`${verifyBase}/api/captcha/validate-pass`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ pass_token: passToken })
+          });
+          if (!vRes.ok) {
+            return jsonResponse(
+              { error: "Verification service is waking up. Please try again shortly." },
+              503,
+              { ...cors, "Cache-Control": "no-store" }
+            );
+          }
+          const vData = await vRes.json();
+          if (!vData?.valid) {
+            return jsonResponse(
+              { error: "Verification expired or invalid. Please solve a new challenge." },
+              403,
+              { ...cors, "Cache-Control": "no-store" }
+            );
+          }
+        } catch {
+          return jsonResponse(
+            { error: "Verification service unreachable. Please try again shortly." },
+            503,
+            { ...cors, "Cache-Control": "no-store" }
+          );
+        }
       }
 
       const dailyLimit = Number(env.ASK_DAILY_LIMIT) || DEFAULT_ASK_DAILY_LIMIT;

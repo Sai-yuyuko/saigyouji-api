@@ -165,23 +165,43 @@ test("POST /ask rejects disallowed origin and oversized question", async () => {
   assert.equal(tooLong.status, 400);
 });
 
-test("POST /ask calls Gemini, returns answer, and enforces daily KV cap", async () => {
+test("POST /ask requires valid AWMC-Verify passToken, calls Gemini, and enforces daily KV cap", async () => {
   const env = { ...createMockEnv(), GEMINI_API_KEY: "test-gemini-key", ASK_DAILY_LIMIT: "1" };
+
+  // Missing passToken -> 403
+  const missingToken = await worker.fetch(
+    new Request("https://api.example.com/ask", {
+      method: "POST",
+      headers: { Origin: "https://saigyouji.me", "Content-Type": "application/json" },
+      body: JSON.stringify({ question: "What is ArcSF?" })
+    }),
+    env
+  );
+  assert.equal(missingToken.status, 403);
+
   const originalFetch = globalThis.fetch;
-  globalThis.fetch = async () =>
-    new Response(
+  globalThis.fetch = async (url) => {
+    const u = String(url);
+    if (u.includes("/api/captcha/validate-pass")) {
+      return new Response(JSON.stringify({ valid: true }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" }
+      });
+    }
+    return new Response(
       JSON.stringify({
         candidates: [{ content: { parts: [{ text: "ArcSF is a local-first Arcaea tracker." }] } }]
       }),
       { status: 200, headers: { "Content-Type": "application/json" } }
     );
+  };
 
   try {
     const first = await worker.fetch(
       new Request("https://api.example.com/ask", {
         method: "POST",
         headers: { Origin: "https://saigyouji.me", "Content-Type": "application/json" },
-        body: JSON.stringify({ question: "What is ArcSF?" })
+        body: JSON.stringify({ question: "What is ArcSF?", passToken: "valid-once-token" })
       }),
       env
     );
@@ -193,7 +213,7 @@ test("POST /ask calls Gemini, returns answer, and enforces daily KV cap", async 
       new Request("https://api.example.com/ask", {
         method: "POST",
         headers: { Origin: "https://saigyouji.me", "Content-Type": "application/json" },
-        body: JSON.stringify({ question: "Second question" })
+        body: JSON.stringify({ question: "Second question", passToken: "valid-second-token" })
       }),
       env
     );
