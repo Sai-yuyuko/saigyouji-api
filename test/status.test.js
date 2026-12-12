@@ -1,0 +1,101 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import worker from "../src/index.js";
+
+function createMockEnv(overrides = {}) {
+  const store = new Map();
+  return {
+    STATUS_TOKEN: "test-secret-token",
+    STATUS_KV: {
+      async get(key) {
+        return store.has(key) ? store.get(key).value : null;
+      },
+      async put(key, value, opts = {}) {
+        store.set(key, { value, opts });
+      },
+      async delete(key) {
+        store.delete(key);
+      },
+      _store: store
+    },
+    ...overrides
+  };
+}
+
+test("OPTIONS /status returns 204 with allowed CORS origin", async () => {
+  const env = createMockEnv();
+  const req = new Request("https://api.example.com/status", {
+    method: "OPTIONS",
+    headers: { Origin: "https://saigyouji.me" }
+  });
+  const res = await worker.fetch(req, env);
+  assert.equal(res.status, 204);
+  assert.equal(res.headers.get("Access-Control-Allow-Origin"), "https://saigyouji.me");
+});
+
+test("POST /status rejects missing or invalid bearer token with 401", async () => {
+  const env = createMockEnv();
+  const req = new Request("https://api.example.com/status", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: "Bearer wrong" },
+    body: JSON.stringify({ preset: "coffee" })
+  });
+  const res = await worker.fetch(req, env);
+  assert.equal(res.status, 401);
+});
+
+test("POST /status rejects unknown preset with 400", async () => {
+  const env = createMockEnv();
+  const req = new Request("https://api.example.com/status", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: "Bearer test-secret-token" },
+    body: JSON.stringify({ preset: "invalid_value" })
+  });
+  const res = await worker.fetch(req, env);
+  assert.equal(res.status, 400);
+});
+
+test("POST /status stores preset with clamped TTL and GET /status returns it", async () => {
+  const env = createMockEnv();
+  const postReq = new Request("https://api.example.com/status", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: "Bearer test-secret-token" },
+    body: JSON.stringify({ preset: "coffee", ttlMinutes: 90 })
+  });
+  const postRes = await worker.fetch(postReq, env);
+  assert.equal(postRes.status, 200);
+  const postBody = await postRes.json();
+  assert.equal(postBody.ok, true);
+  assert.equal(postBody.preset, "coffee");
+  assert.equal(env.STATUS_KV._store.get("current_status").opts.expirationTtl, 5400);
+
+  const getReq = new Request("https://api.example.com/status", { method: "GET" });
+  const getRes = await worker.fetch(getReq, env);
+  assert.equal(getRes.status, 200);
+  assert.equal(getRes.headers.get("Cache-Control"), "public, max-age=60");
+  const getBody = await getRes.json();
+  assert.equal(getBody.active, true);
+  assert.equal(getBody.source, "manual");
+  assert.equal(getBody.preset, "coffee");
+});
+
+test("POST /status with preset=clear deletes KV entry", async () => {
+  const env = createMockEnv();
+  await env.STATUS_KV.put("current_status", JSON.stringify({ preset: "coding", updatedAt: "2026-12-12T00:00:00Z" }));
+
+  const req = new Request("https://api.example.com/status", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: "Bearer test-secret-token" },
+    body: JSON.stringify({ preset: "clear" })
+  });
+  const res = await worker.fetch(req, env);
+  assert.equal(res.status, 200);
+  assert.equal(await env.STATUS_KV.get("current_status"), null);
+});
+
+test("Unknown route returns 404", async () => {
+  const env = createMockEnv();
+  const req = new Request("https://api.example.com/unknown", { method: "GET" });
+  const res = await worker.fetch(req, env);
+  assert.equal(res.status, 404);
+});

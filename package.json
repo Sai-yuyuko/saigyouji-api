@@ -1,0 +1,15 @@
+{
+  "name": "saigyouji-api",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Serverless Cloudflare Worker API powering live status and backend endpoints for saigyouji.me.",
+  "scripts": {
+    "test": "node --test",
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

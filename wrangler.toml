@@ -1,0 +1,9 @@
+# Cloudflare Workers configuration (contains zero secrets)
+name = "saigyouji-status"
+main = "src/index.js"
+compatibility_date = "2026-12-01"
+
+# Bind your KV namespace ID via Cloudflare Dashboard or uncomment below:
+# [[kv_namespaces]]
+# binding = "STATUS_KV"
+# id = "<your-kv-namespace-id>"
