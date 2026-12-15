@@ -243,3 +243,78 @@ test("POST /ask validates passToken, mints 5-question sessionToken, and enforces
     globalThis.fetch = originalFetch;
   }
 });
+
+test("Recollection endpoints sign 5 fragment receipts, reject forged credentials, and serve letter from KV", async () => {
+  const env = createMockEnv();
+  const sampleLetter = {
+    en: { salutation: "To traveler", paragraphs: ["Hello."], signature: "— UUZ" },
+    zh: { salutation: "致旅人", paragraphs: ["你好。"], signature: "—— UUZ" },
+    ja: { salutation: "旅人へ", paragraphs: ["こんにちは。"], signature: "—— UUZ" }
+  };
+
+  // Unauthorized PUT -> 401
+  const unauthPut = await worker.fetch(
+    new Request("https://api.example.com/recollection/letter", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(sampleLetter)
+    }),
+    env
+  );
+  assert.equal(unauthPut.status, 401);
+
+  // Authorized PUT stores letter in KV
+  const okPut = await worker.fetch(
+    new Request("https://api.example.com/recollection/letter", {
+      method: "PUT",
+      headers: { Authorization: "Bearer test-secret-token", "Content-Type": "application/json" },
+      body: JSON.stringify(sampleLetter)
+    }),
+    env
+  );
+  assert.equal(okPut.status, 200);
+
+  // Sign all 5 fragments for one visitorId
+  const visitorId = "visitor_test_12345";
+  const fragments = ["origin", "creation", "melody", "journey", "time"];
+  const receipts = [];
+  for (const fragment of fragments) {
+    const res = await worker.fetch(
+      new Request("https://api.example.com/recollection/fragment", {
+        method: "POST",
+        headers: { Origin: "https://saigyouji.me", "Content-Type": "application/json" },
+        body: JSON.stringify({ visitorId, fragment })
+      }),
+      env
+    );
+    assert.equal(res.status, 200);
+    const data = await res.json();
+    receipts.push(data.receipt);
+  }
+
+  // Forged signature -> 403
+  const forged = receipts.map((r, i) => (i === 0 ? { ...r, sig: "0".repeat(64) } : r));
+  const forgedRes = await worker.fetch(
+    new Request("https://api.example.com/recollection/letter", {
+      method: "POST",
+      headers: { Origin: "https://saigyouji.me", "Content-Type": "application/json" },
+      body: JSON.stringify({ visitorId, lang: "zh", receipts: forged })
+    }),
+    env
+  );
+  assert.equal(forgedRes.status, 403);
+
+  // Valid 5 receipts -> 200 with localized letter
+  const validRes = await worker.fetch(
+    new Request("https://api.example.com/recollection/letter", {
+      method: "POST",
+      headers: { Origin: "https://saigyouji.me", "Content-Type": "application/json" },
+      body: JSON.stringify({ visitorId, lang: "zh", receipts })
+    }),
+    env
+  );
+  assert.equal(validRes.status, 200);
+  const validData = await validRes.json();
+  assert.equal(validData.letter.salutation, "致旅人");
+  assert.deepEqual(validData.letter.paragraphs, ["你好。"]);
+});

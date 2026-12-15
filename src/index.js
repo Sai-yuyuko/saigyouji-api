@@ -44,6 +44,46 @@ const ALLOWED_ORIGINS = new Set([
 
 const KV_KEY = "current_status";
 const VIEWS_KEY = "site_views_total";
+const RECOLLECTION_LETTER_KEY = "recollection_letter_v1";
+const RECOLLECTION_FRAGMENTS = new Set(["origin", "creation", "melody", "journey", "time"]);
+const VISITOR_ID_RE = /^[a-zA-Z0-9_-]{8,64}$/;
+const HEX_64_RE = /^[0-9a-f]{64}$/;
+
+async function hmacHex(secret, message) {
+  const enc = new TextEncoder();
+  const key = await crypto.subtle.importKey(
+    "raw",
+    enc.encode(secret),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"]
+  );
+  const sig = await crypto.subtle.sign("HMAC", key, enc.encode(message));
+  return Array.from(new Uint8Array(sig), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function timingSafeEqualStr(a, b) {
+  if (typeof a !== "string" || typeof b !== "string" || a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i += 1) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+async function signRecollectionReceipt(secret, visitorId, fragment, ts) {
+  const sig = await hmacHex(secret, `recollection:v1:${visitorId}:${fragment}:${ts}`);
+  return { v: visitorId, f: fragment, t: ts, sig };
+}
+
+async function verifyRecollectionReceipt(secret, visitorId, receipt) {
+  if (!receipt || typeof receipt !== "object") return false;
+  const { v, f, t, sig } = receipt;
+  if (v !== visitorId || !RECOLLECTION_FRAGMENTS.has(f)) return false;
+  if (!Number.isInteger(t) || t <= 0 || typeof sig !== "string" || !HEX_64_RE.test(sig)) return false;
+  const expected = await hmacHex(secret, `recollection:v1:${v}:${f}:${t}`);
+  return timingSafeEqualStr(sig, expected);
+}
 const DEFAULT_TTL_MINUTES = 90;
 const MIN_TTL_MINUTES = 5;
 const MAX_TTL_MINUTES = 720; // 12 hours
@@ -377,6 +417,109 @@ export default {
           { ...cors, "Cache-Control": "no-store" }
         );
       }
+    }
+
+    // POST /recollection/fragment — Sign a collected memory fragment receipt
+    if (url.pathname === "/recollection/fragment") {
+      if (request.method !== "POST") {
+        return jsonResponse({ error: "Method not allowed" }, 405, cors);
+      }
+      const origin = request.headers.get("Origin") || "";
+      if (origin && !isAllowedOrigin(origin)) {
+        return jsonResponse({ error: "Origin not allowed" }, 403, cors);
+      }
+      const secret = env.RECOLLECTION_SECRET || env.STATUS_TOKEN;
+      if (!secret) {
+        return jsonResponse({ error: "Recollection service unavailable" }, 503, { ...cors, "Cache-Control": "no-store" });
+      }
+      let body;
+      try {
+        body = await request.json();
+      } catch {
+        return jsonResponse({ error: "Invalid JSON body" }, 400, cors);
+      }
+      const visitorId = typeof body?.visitorId === "string" ? body.visitorId.trim() : "";
+      const fragment = typeof body?.fragment === "string" ? body.fragment.trim() : "";
+      if (!VISITOR_ID_RE.test(visitorId) || !RECOLLECTION_FRAGMENTS.has(fragment)) {
+        return jsonResponse({ error: "Invalid visitorId or fragment" }, 400, cors);
+      }
+      const receipt = await signRecollectionReceipt(secret, visitorId, fragment, Date.now());
+      return jsonResponse({ ok: true, receipt }, 200, { ...cors, "Cache-Control": "no-store" });
+    }
+
+    // POST/PUT /recollection/letter — Verify 5 signed fragment receipts and return letter from KV (or admin PUT)
+    if (url.pathname === "/recollection/letter") {
+      if (request.method === "PUT") {
+        const authHeader = request.headers.get("Authorization") || "";
+        const expected = env.STATUS_TOKEN ? `Bearer ${env.STATUS_TOKEN}` : "";
+        if (!expected || authHeader !== expected) {
+          return jsonResponse({ error: "Unauthorized" }, 401, cors);
+        }
+        let body;
+        try {
+          body = await request.json();
+        } catch {
+          return jsonResponse({ error: "Invalid JSON body" }, 400, cors);
+        }
+        if (!body || typeof body !== "object" || !body.en || !body.zh || !body.ja) {
+          return jsonResponse({ error: "Body must include en, zh, and ja letter objects" }, 400, cors);
+        }
+        await env.STATUS_KV.put(RECOLLECTION_LETTER_KEY, JSON.stringify({
+          en: body.en,
+          zh: body.zh,
+          ja: body.ja,
+          updatedAt: new Date().toISOString()
+        }));
+        return jsonResponse({ ok: true }, 200, { ...cors, "Cache-Control": "no-store" });
+      }
+
+      if (request.method !== "POST") {
+        return jsonResponse({ error: "Method not allowed" }, 405, cors);
+      }
+      const origin = request.headers.get("Origin") || "";
+      if (origin && !isAllowedOrigin(origin)) {
+        return jsonResponse({ error: "Origin not allowed" }, 403, cors);
+      }
+      const secret = env.RECOLLECTION_SECRET || env.STATUS_TOKEN;
+      if (!secret) {
+        return jsonResponse({ error: "Recollection service unavailable" }, 503, { ...cors, "Cache-Control": "no-store" });
+      }
+      let body;
+      try {
+        body = await request.json();
+      } catch {
+        return jsonResponse({ error: "Invalid JSON body" }, 400, cors);
+      }
+      const visitorId = typeof body?.visitorId === "string" ? body.visitorId.trim() : "";
+      const lang = ["en", "zh", "ja"].includes(body?.lang) ? body.lang : "en";
+      const receipts = Array.isArray(body?.receipts) ? body.receipts : [];
+      if (!VISITOR_ID_RE.test(visitorId) || receipts.length < RECOLLECTION_FRAGMENTS.size) {
+        return jsonResponse({ error: "Incomplete memory credentials" }, 403, { ...cors, "Cache-Control": "no-store" });
+      }
+      const verified = new Set();
+      for (const r of receipts.slice(0, 10)) {
+        if (await verifyRecollectionReceipt(secret, visitorId, r)) {
+          verified.add(r.f);
+        }
+      }
+      if (verified.size < RECOLLECTION_FRAGMENTS.size) {
+        return jsonResponse({ error: "Invalid memory credentials" }, 403, { ...cors, "Cache-Control": "no-store" });
+      }
+      const rawLetter = await env.STATUS_KV.get(RECOLLECTION_LETTER_KEY);
+      if (!rawLetter) {
+        return jsonResponse({ error: "Memory archive not initialized" }, 503, { ...cors, "Cache-Control": "no-store" });
+      }
+      let parsed;
+      try {
+        parsed = JSON.parse(rawLetter);
+      } catch {
+        return jsonResponse({ error: "Corrupted memory archive" }, 500, { ...cors, "Cache-Control": "no-store" });
+      }
+      const localized = parsed[lang] || parsed.en;
+      if (!localized || !Array.isArray(localized.paragraphs)) {
+        return jsonResponse({ error: "Memory archive missing language entry" }, 500, { ...cors, "Cache-Control": "no-store" });
+      }
+      return jsonResponse({ ok: true, lang, letter: localized }, 200, { ...cors, "Cache-Control": "no-store" });
     }
 
     // GET/POST /views — Cookie-free, IP-free aggregate page view counter
